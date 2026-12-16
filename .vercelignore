@@ -1,0 +1,9 @@
+.venv-img
+.venv
+node_modules
+.next
+.git
+.tts-cache
+.photo-cache
+.work
+.vercel
