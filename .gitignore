@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# TTS / foto önbellekleri ve çalışma dosyaları
+.tts-cache/
+.photo-cache/
+.work/

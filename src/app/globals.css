@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
+  --background: #fff8f0;
   --foreground: #171717;
 }
 
@@ -12,15 +12,62 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Kart geçiş animasyonu (içeriği kesmeyen basit animasyon) */
+@keyframes cardIn {
+  from {
+    opacity: 0;
+    transform: perspective(900px) rotateY(-12deg) translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.card-anim {
+  animation: cardIn 0.3s ease-out;
+}
+
+/* Tüm içerik ortalı */
+main {
+  text-align: center;
+}
+main .text-left,
+main [class*="text-left"] {
+  text-align: center;
+}
+main .flex-wrap {
+  justify-content: center;
+}
+main .flex.items-start {
+  align-items: center;
+}
+main .flex.items-start.justify-between {
+  justify-content: center;
+}
+main .grid > * {
+  text-align: center;
+}
+main .justify-end {
+  align-items: center;
+}
+
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
