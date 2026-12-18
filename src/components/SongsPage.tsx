@@ -12,9 +12,29 @@ function tx(lang: Lang, tr: string, en: string) {
   return lang === "tr" ? tr : lang === "en" ? en : `${tr} · ${en}`;
 }
 
-/** Video zamanı → LRC zamanı (syncOffset + kullanıcı ince ayarı) */
-function lyricClock(song: Song, mediaTime: number, nudge: number) {
-  return mediaTime - (song.syncOffset ?? 0) - nudge;
+/**
+ * Video zamanı → LRC zamanı.
+ * − nudge = vurguyu öne (geç kalıyorsa), + nudge = geri (erken ise).
+ * lead: YouTube API gecikmesini telafi etmek için hafif öne alma.
+ */
+function lyricClock(song: Song, mediaTime: number, nudge: number, lead = 0) {
+  return mediaTime - (song.syncOffset ?? 0) - nudge + lead;
+}
+
+/** YouTube getCurrentTime() seyrek güncellenir — arada geçen süreyi tahmin et */
+function estimateMediaTime(raw: number, playing: boolean, anchor: { t: number; perf: number }) {
+  const now = performance.now();
+  if (!playing) {
+    anchor.t = raw;
+    anchor.perf = now;
+    return raw;
+  }
+  if (Math.abs(raw - anchor.t) > 0.28) {
+    anchor.t = raw;
+    anchor.perf = now;
+    return raw;
+  }
+  return anchor.t + (now - anchor.perf) / 1000;
 }
 
 function activeLineIndex(song: Song, clock: number) {
@@ -226,10 +246,12 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
   const [nudge, setNudge] = useState(0);
   const nudgeRef = useRef(0);
   const songRef = useRef(song);
+  /** YouTube IFrame API ~200–400ms geride kalır; vurguyu hafif öne al */
+  const ytLead = song.youtubeId ? 0.35 : 0;
   songRef.current = song;
   nudgeRef.current = nudge;
 
-  const clock = lyricClock(song, time, nudge);
+  const clock = lyricClock(song, time, nudge, ytLead);
 
   useEffect(() => {
     stopSpeaking();
@@ -243,8 +265,8 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
   }, [song.id, song.audio, song.youtubeId]);
 
   useEffect(() => {
-    setActive(activeLineIndex(song, lyricClock(song, time, nudge)));
-  }, [nudge, song, time]);
+    setActive(activeLineIndex(song, lyricClock(song, time, nudge, ytLead)));
+  }, [nudge, song, time, ytLead]);
 
   useEffect(() => {
     if (active < 0) return;
@@ -255,8 +277,10 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
   useEffect(() => {
     if (!song.youtubeId || !ytHostRef.current) return;
     let cancelled = false;
-    let poll: number | null = null;
+    let raf = 0;
     let player: YTPlayer | null = null;
+    const anchor = { t: 0, perf: performance.now() };
+    let lastUi = 0;
 
     void loadYouTubeApi().then(() => {
       if (cancelled || !ytHostRef.current || !window.YT) return;
@@ -284,7 +308,16 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
             if (cancelled || !window.YT) return;
             const playingNow = e.data === window.YT.PlayerState.PLAYING;
             setPlaying(playingNow);
-            if (playingNow) stopSpeaking();
+            if (playingNow) {
+              stopSpeaking();
+              try {
+                const raw = player?.getCurrentTime() ?? 0;
+                anchor.t = raw;
+                anchor.perf = performance.now();
+              } catch {
+                /* ignore */
+              }
+            }
             if (e.data === window.YT.PlayerState.ENDED) {
               setPlaying(false);
               setActive(-1);
@@ -294,26 +327,38 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
       });
       ytPlayerRef.current = player;
 
-      poll = window.setInterval(() => {
+      const tick = () => {
+        if (cancelled) return;
+        raf = requestAnimationFrame(tick);
         const p = ytPlayerRef.current;
         if (!p || !window.YT) return;
         try {
           const state = p.getPlayerState();
-          if (state !== window.YT.PlayerState.PLAYING && state !== window.YT.PlayerState.BUFFERING) return;
-          const t = p.getCurrentTime();
+          const playingNow =
+            state === window.YT.PlayerState.PLAYING || state === window.YT.PlayerState.BUFFERING;
+          if (!playingNow) return;
+          const raw = p.getCurrentTime();
+          const t = estimateMediaTime(raw, state === window.YT.PlayerState.PLAYING, anchor);
           const s = songRef.current;
-          const c = lyricClock(s, t, nudgeRef.current);
-          setTime(t);
-          setActive(activeLineIndex(s, c));
+          const lead = s.youtubeId ? 0.35 : 0;
+          const c = lyricClock(s, t, nudgeRef.current, lead);
+          const now = performance.now();
+          // UI'yi her karede değil ~40ms'de bir güncelle (akıcı + az render)
+          if (now - lastUi >= 40) {
+            lastUi = now;
+            setTime(t);
+            setActive(activeLineIndex(s, c));
+          }
         } catch {
           /* player henüz hazır değil */
         }
-      }, 50);
+      };
+      raf = requestAnimationFrame(tick);
     });
 
     return () => {
       cancelled = true;
-      if (poll != null) window.clearInterval(poll);
+      cancelAnimationFrame(raf);
       try {
         player?.destroy();
       } catch {
@@ -335,7 +380,7 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
     if (!a) return;
     const t = a.currentTime;
     setTime(t);
-    setActive(activeLineIndex(song, lyricClock(song, t, nudge)));
+    setActive(activeLineIndex(song, lyricClock(song, t, nudge, 0)));
   }
 
   function togglePlay() {
@@ -501,6 +546,14 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
               <span className="text-zinc-500">{lang === "en" ? "Sync" : "Senkron"}:</span>
               <button
                 type="button"
+                onClick={() => setNudge((n) => Math.round((n - 1) * 10) / 10)}
+                className="px-2 py-1 rounded-lg border bg-white hover:bg-zinc-50"
+                title={lang === "en" ? "Highlight is late — pull earlier" : "Vurgu geç kalıyor — öne al"}
+              >
+                −1s
+              </button>
+              <button
+                type="button"
                 onClick={() => setNudge((n) => Math.round((n - 0.5) * 10) / 10)}
                 className="px-2 py-1 rounded-lg border bg-white hover:bg-zinc-50"
                 title={lang === "en" ? "Highlight earlier" : "Vurguyu öne al"}
@@ -522,8 +575,18 @@ function SongPlayer({ song, onBack }: { song: Song; onBack: () => void }) {
               >
                 +0.5s
               </button>
-              <span className="text-zinc-400">
-                {lang === "en" ? "− earlier · + later" : "− öne · + geri"}
+              <button
+                type="button"
+                onClick={() => setNudge((n) => Math.round((n + 1) * 10) / 10)}
+                className="px-2 py-1 rounded-lg border bg-white hover:bg-zinc-50"
+                title={lang === "en" ? "Highlight is early — push later" : "Vurgu erken — geri al"}
+              >
+                +1s
+              </button>
+              <span className="text-zinc-400 w-full sm:w-auto">
+                {lang === "en"
+                  ? "Late highlight → − · Early highlight → +"
+                  : "Vurgu geç kalıyorsa − · Erken gidiyorsa +"}
               </span>
             </div>
           </div>
